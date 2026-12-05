@@ -3,7 +3,8 @@
 Suapan pangkalan data untuk **Deduxion Antivirus**. GitHub Actions membina pakej `deduxion-db.zip`
 setiap 6 jam daripada data awam abuse.ch (MalwareBazaar dan URLhaus, lesen CC0), kemudian
 menerbitkannya di Release **db-latest**. Pakej juga membawa peraturan YARA sumber terbuka
-(melalui YARA-Forge, hanya lesen yang membenarkan pengedaran semula; senarai atribusi dalam `yara/ATTRIBUTION.md`). Pengguna Deduxion memuat turunnya **tanpa kunci**.
+(melalui YARA-Forge, hanya lesen yang membenarkan pengedaran semula; senarai atribusi dalam `yara/ATTRIBUTION.md`), dan senarai domain stalkerware daripada
+[AssoEchap/stalkerware-indicators](https://github.com/AssoEchap/stalkerware-indicators) (CC BY 4.0). Pengguna Deduxion memuat turunnya **tanpa kunci**.
 
 ## Keselamatan
 
