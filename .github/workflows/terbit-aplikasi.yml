@@ -1,0 +1,65 @@
+name: Terbit kemas kini aplikasi
+
+# Bila pemilik repo menerbitkan Release bertag vX.Y.Z yang mengandungi Deduxion-Setup-X.Y.Z.exe,
+# workflow ini menandatangani app.json dan menerbitkannya di Release app-latest.
+# Aplikasi Deduxion hanya memasang versi yang app.json-nya bertandatangan sah dan SHA-256 sepadan.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag versi (cth. v1.5.0)"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: terbit-aplikasi
+  cancel-in-progress: false
+
+jobs:
+  terbit:
+    if: github.repository_owner == 'ShinichiKudo99' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Ambil kod
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Muat turun pemasang
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag tidak sah"; exit 1; }
+          mkdir -p dl
+          gh release download "$TAG" -p "Deduxion-Setup-${TAG#v}.exe" -D dl
+          gh release view "$TAG" --json body -q .body > dl/notes.txt || true
+
+      - name: Bina dan tandatangan app.json
+        env:
+          DEDUXION_SIGNING_KEY: ${{ secrets.DEDUXION_SIGNING_KEY }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_NOTES="$(cat dl/notes.txt 2>/dev/null || true)" python3 -I feed/build_app_manifest.py "$TAG" "dl/Deduxion-Setup-${TAG#v}.exe" out
+
+      - name: Terbitkan ke Release app-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view app-latest >/dev/null 2>&1; then
+            gh release upload app-latest out/app.json out/app.json.sig --clobber
+          else
+            gh release create app-latest out/app.json out/app.json.sig \
+              --title "Versi aplikasi Deduxion terkini" --notes "Maklumat versi bertandatangan untuk kemas kini automatik Deduxion." --latest=false
+          fi

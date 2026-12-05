@@ -25,3 +25,10 @@ menerbitkannya di Release **db-latest**. Pakej juga membawa peraturan YARA sumbe
 | `feed/build_yara.py` | Peraturan YARA dari YARA-Forge (lesen terbuka sahaja) |
 
 Rahsia yang diperlukan: `ABUSE_CH_KEY`, `DEDUXION_SIGNING_KEY`.
+
+## Kemas kini aplikasi
+
+Terbitkan Release bertag `vX.Y.Z` yang mengandungi `Deduxion-Setup-X.Y.Z.exe`. Workflow
+`terbit-aplikasi.yml` mengira SHA-256 pemasang, menandatangani `app.json` dengan kunci yang sama
+seperti pangkalan data, dan menerbitkannya di Release **app-latest**. Deduxion hanya memasang versi
+yang tandatangannya sah, alamatnya dalam repo ini, dan cap jarinya sepadan.
