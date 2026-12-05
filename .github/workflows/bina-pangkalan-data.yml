@@ -1,0 +1,48 @@
+name: Bina pangkalan data
+
+# Hanya berjalan mengikut jadual atau bila dijalankan sendiri oleh pemilik repo.
+# Tiada pencetus pull_request / issue, jadi kod daripada fork tidak boleh mengakses rahsia.
+on:
+  schedule:
+    - cron: "17 */6 * * *"   # setiap 6 jam
+  workflow_dispatch:
+
+permissions: {}               # lalai: tiada kebenaran
+
+concurrency:
+  group: bina-pangkalan-data
+  cancel-in-progress: false
+
+jobs:
+  bina:
+    if: github.repository_owner == 'ShinichiKudo99'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write         # hanya untuk menerbitkan Release db-latest
+    steps:
+      - name: Ambil kod
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Bina dan tandatangan pakej
+        env:
+          ABUSE_CH_KEY: ${{ secrets.ABUSE_CH_KEY }}
+          DEDUXION_SIGNING_KEY: ${{ secrets.DEDUXION_SIGNING_KEY }}
+        run: python3 -I feed/build_db.py out
+
+      - name: Terbitkan ke Release db-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          notes="Pangkalan data Deduxion terkini (dibina automatik). Fail ditandatangani secara digital; Deduxion menolak fail yang diubah suai."
+          if gh release view db-latest >/dev/null 2>&1; then
+            # Muat naik tandatangan selepas pakej; aplikasi cuba semula jika terkena di tengah-tengah
+            gh release upload db-latest out/deduxion-db.zip out/deduxion-db.zip.sig out/manifest.json --clobber
+          else
+            gh release create db-latest out/deduxion-db.zip out/deduxion-db.zip.sig out/manifest.json \
+              --title "Pangkalan data Deduxion" --notes "$notes" --latest
+          fi
