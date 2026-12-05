@@ -109,13 +109,22 @@ def main():
     # 4) Pakej (format sama seperti DatabasePackage dalam Deduxion)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+    ydir = os.path.join(OUT, "yara")
+    yara_n = 0
+    if os.path.isfile(os.path.join(ydir, "deduxion.yar")):
+        yara_n = sum(1 for _ in open(os.path.join(ydir, "severity.txt")))
+    else:
+        print("Peraturan YARA tidak dibina dalam larian ini — pakej tanpa YARA")
     manifest = {"Created": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "Version": "feed-" + now.strftime("%Y%m%d.%H%M"),
-                "Hashes": len(keep), "Urls": len(urls)}
+                "Hashes": len(keep), "Urls": len(urls), "Yara": yara_n}
     os.makedirs(OUT, exist_ok=True)
     zpath = os.path.join(OUT, "deduxion-db.zip")
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr("signatures/online.txt", "\n".join([f"# Deduxion online signatures {stamp}"] + keep) + "\n")
         z.writestr("urls/" + URLHAUS_FILE, "\n".join([f"# URLhaus (laman malware) {stamp}"] + list(urls)) + "\n")
+        if yara_n:
+            for f in ("deduxion.yar", "severity.txt", "ATTRIBUTION.md"):
+                z.write(os.path.join(ydir, f), "yara/" + f)
         z.writestr("manifest.json", json.dumps(manifest))
 
     # 5) Tandatangan ECDSA P-256 / SHA-256 (DER, base64) — disahkan oleh aplikasi sebelum diimport

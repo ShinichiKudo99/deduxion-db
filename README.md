@@ -2,7 +2,8 @@
 
 Suapan pangkalan data untuk **Deduxion Antivirus**. GitHub Actions membina pakej `deduxion-db.zip`
 setiap 6 jam daripada data awam abuse.ch (MalwareBazaar dan URLhaus, lesen CC0), kemudian
-menerbitkannya di Release **db-latest**. Pengguna Deduxion memuat turunnya **tanpa kunci**.
+menerbitkannya di Release **db-latest**. Pakej juga membawa peraturan YARA sumber terbuka
+(melalui YARA-Forge, hanya lesen yang membenarkan pengedaran semula; senarai atribusi dalam `yara/ATTRIBUTION.md`). Pengguna Deduxion memuat turunnya **tanpa kunci**.
 
 ## Keselamatan
 
@@ -20,5 +21,6 @@ menerbitkannya di Release **db-latest**. Pengguna Deduxion memuat turunnya **tan
 |---|---|
 | `.github/workflows/bina-pangkalan-data.yml` | Jadual dan langkah bina |
 | `feed/build_db.py` | Muat turun, gabung, zip dan tandatangan |
+| `feed/build_yara.py` | Peraturan YARA dari YARA-Forge (lesen terbuka sahaja) |
 
 Rahsia yang diperlukan: `ABUSE_CH_KEY`, `DEDUXION_SIGNING_KEY`.
