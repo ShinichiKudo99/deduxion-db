@@ -36,6 +36,62 @@ def stalker_domains(data):
             if DOMAIN.match(d):
                 out.add(d)
     return sorted(out)
+# ThreatFox (abuse.ch): penunjuk 6 bulan terakhir — hash, URL, domain
+TF = "https://threatfox-api.abuse.ch/v2/files/exports/{KEY}/full.csv.zip"
+# Keluarga perisian pengintip / pencuri data / RAT (untuk Anti-Intip). Mesti sama dengan SpyRules.SpyFamily dalam aplikasi.
+SPY = re.compile(r"keylog|stealer|spy|stalker|\brat\b|remote access|agent ?tesla|snake|hawkeye|formbook|xloader|lokibot|redline|lumma|vidar|"
+                 r"raccoon|asyncrat|remcos|njrat|nanocore|darkcomet|quasar|xworm|dcrat|warzone|ave ?maria|netwire|stealc|rhadamanthys|"
+                 r"meduza|risepro|mystic|phemedrone|darkgate|blackshades|orcus|venom ?rat|limerat|bitrat|parallax|gh0st|plugx", re.I)
+# Domain kongsi yang tidak boleh disekat keseluruhannya walaupun disalahgunakan
+SHARED = {"github.com", "raw.githubusercontent.com", "githubusercontent.com", "google.com", "drive.google.com", "docs.google.com",
+          "googleusercontent.com", "dropbox.com", "dropboxusercontent.com", "discord.com", "discordapp.com", "cdn.discordapp.com",
+          "telegram.org", "t.me", "api.telegram.org", "pastebin.com", "onedrive.live.com", "1drv.ms", "sharepoint.com",
+          "amazonaws.com", "s3.amazonaws.com", "cloudfront.net", "azurewebsites.net", "blob.core.windows.net", "windows.net",
+          "microsoft.com", "live.com", "outlook.com", "bitbucket.org", "gitlab.com", "mediafire.com", "mega.nz", "duckdns.org",
+          "ngrok.io", "ngrok-free.app", "trycloudflare.com", "workers.dev", "pages.dev", "firebaseapp.com", "web.app",
+          "herokuapp.com", "glitch.me", "000webhostapp.com", "weebly.com", "wixsite.com", "blogspot.com", "youtube.com",
+          "facebook.com", "instagram.com", "twitter.com", "x.com", "linkedin.com", "apple.com", "icloud.com", "yandex.ru"}
+TF_FILE = hashlib.sha256(TF.encode()).hexdigest().upper()[:16] + ".lst"
+
+
+def threatfox(key):
+    """Pulangkan (sha256, urls, domains, spy_domains). Pilihan: pulangkan kosong jika gagal."""
+    data = fetch(TF, key, "ThreatFox", optional=True)
+    if not data:
+        return [], [], [], []
+    sha, urls, doms, spy = [], [], [], []
+    header = None
+    for row in csv.reader(io.StringIO(data.decode("utf-8", "replace")), skipinitialspace=True):
+        if not row:
+            continue
+        if row[0].startswith("#"):
+            cols = [c.strip().strip('"').lstrip("# ").strip() for c in row]
+            if "ioc_value" in cols:
+                header = {c: i for i, c in enumerate(cols)}
+            continue
+        h = header or {"ioc_value": 2, "ioc_type": 3, "malware_printable": 7, "confidence_level": 9}
+        try:
+            val, typ = row[h["ioc_value"]].strip(), row[h["ioc_type"]].strip().lower()
+            fam = row[h["malware_printable"]].strip()
+            conf = int(row[h["confidence_level"]].strip() or 0)
+        except (IndexError, ValueError):
+            continue
+        if typ == "sha256_hash" and SHA256.match(val):
+            sha.append(val.lower())
+        elif typ == "url" and val.lower().startswith(("http://", "https://")):
+            urls.append(val)
+        elif typ == "domain" and conf >= 75:
+            d = val.lower().rstrip(".")
+            # Sub-domain khusus (cth. jahat.duckdns.org) disimpan; domain kongsi itu sendiri tidak
+            if not DOMAIN.match(d) or d in SHARED or d.startswith("www.") and d[4:] in SHARED:
+                continue
+            doms.append(d)
+            if SPY.search(fam):
+                spy.append(d)
+    print(f"ThreatFox: {len(sha)} hash, {len(urls)} pautan, {len(doms)} domain ({len(spy)} pengintip/pencuri)")
+    return sha, urls, sorted(set(doms)), sorted(set(spy))
+
+
 # Nama fail mesti sama dengan UrlChecker.StableName(UrlhausRecent) dalam aplikasi
 URLHAUS_FILE = hashlib.sha256(UH.encode()).hexdigest().upper()[:16] + ".lst"
 
@@ -110,6 +166,9 @@ def main():
                 break
     if seen < 50:
         fail(f"MalwareBazaar memulangkan terlalu sedikit hash ({seen}) — tidak diterbitkan")
+    tf_sha, tf_urls, tf_doms, tf_spy = threatfox(key)
+    for h in tf_sha:
+        hashes[h] = None
     keep = list(hashes)[-MAX_HASHES:]
     print(f"MalwareBazaar: {seen} dalam senarai, {len(keep) - before} baharu, jumlah {len(keep)}")
 
@@ -150,12 +209,16 @@ def main():
     else:
         print("Peraturan YARA tidak dibina dalam larian ini — pakej tanpa YARA")
     manifest = {"Created": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "Version": "feed-" + now.strftime("%Y%m%d.%H%M"),
-                "Hashes": len(keep), "Urls": len(urls), "Yara": yara_n}
+                "Hashes": len(keep), "Urls": len(urls) + len(tf_urls) + len(tf_doms), "Yara": yara_n}
     os.makedirs(OUT, exist_ok=True)
     zpath = os.path.join(OUT, "deduxion-db.zip")
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr("signatures/online.txt", "\n".join([f"# Deduxion online signatures {stamp}"] + keep) + "\n")
         z.writestr("urls/" + URLHAUS_FILE, "\n".join([f"# URLhaus (laman malware) {stamp}"] + list(urls)) + "\n")
+        if tf_urls or tf_doms:
+            z.writestr("urls/" + TF_FILE, "\n".join([f"# ThreatFox (abuse.ch) {stamp}"] + sorted(set(tf_urls)) + tf_doms) + "\n")
+        if tf_spy:
+            z.writestr("intip/c2.txt", "\n".join(tf_spy) + "\n")
         if yara_n:
             for f in ("deduxion.yar", "severity.txt", "ATTRIBUTION.md"):
                 z.write(os.path.join(ydir, f), "yara/" + f)

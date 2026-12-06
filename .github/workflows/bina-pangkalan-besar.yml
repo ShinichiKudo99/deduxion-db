@@ -1,0 +1,60 @@
+name: Bina pangkalan data besar
+
+# Pangkalan Data Besar: MalwareBazaar penuh + tandatangan hash ClamAV. Dibina sekali sehari.
+# Hanya berjalan mengikut jadual atau bila dijalankan sendiri oleh pemilik repo (tiada pencetus pull_request).
+on:
+  schedule:
+    - cron: "41 3 * * *"     # setiap hari, 03:41 UTC (11:41 pagi waktu Malaysia)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bina-pangkalan-besar
+  cancel-in-progress: false
+
+jobs:
+  bina:
+    if: github.repository_owner == 'ShinichiKudo99'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write         # hanya untuk menerbitkan Release db-besar
+    steps:
+      - name: Ambil kod
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # cvdupdate = alat rasmi untuk memuat turun pangkalan data ClamAV (main.cvd, daily.cvd).
+      # Semua pakej dipin dengan hash SHA-256 dan dipasang dalam venv berasingan, sebelum rahsia digunakan.
+      - name: Muat turun pangkalan data ClamAV
+        id: clamav
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/cvd
+          /tmp/cvd/bin/pip install --quiet --require-hashes --no-deps -r feed/requirements-cvdupdate.txt
+          /tmp/cvd/bin/cvd config set --dbdir /tmp/clamav-db
+          /tmp/cvd/bin/cvd update
+          ls -la /tmp/clamav-db
+
+      - name: Bina dan tandatangan pakej besar
+        env:
+          ABUSE_CH_KEY: ${{ secrets.ABUSE_CH_KEY }}
+          DEDUXION_SIGNING_KEY: ${{ secrets.DEDUXION_SIGNING_KEY }}
+        run: python3 -I feed/build_big.py out-besar /tmp/clamav-db
+
+      - name: Terbitkan ke Release db-besar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          notes="Pangkalan Data Besar Deduxion (MalwareBazaar penuh + tandatangan hash ClamAV). Dibina automatik setiap hari dan ditandatangani secara digital."
+          if gh release view db-besar >/dev/null 2>&1; then
+            gh release upload db-besar out-besar/deduxion-db-besar.zip out-besar/deduxion-db-besar.zip.sig out-besar/manifest.json --clobber
+          else
+            gh release create db-besar out-besar/deduxion-db-besar.zip out-besar/deduxion-db-besar.zip.sig out-besar/manifest.json \
+              --title "Pangkalan data besar Deduxion" --notes "$notes" --latest=false
+          fi

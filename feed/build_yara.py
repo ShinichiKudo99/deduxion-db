@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Bina set peraturan YARA Deduxion daripada pakej YARA-Forge "core".
+"""Bina set peraturan YARA Deduxion daripada pakej YARA-Forge "extended" (jatuh balik ke "core").
 
 - Hanya peraturan berlesen yang membenarkan pengedaran semula disimpan
-  (MIT, Apache 2.0, BSD, Detection Rule License 1.1, CC BY 4.0, CC BY-SA 4.0).
-  Peraturan tanpa lesen, GPL, Elastic License dan lesen tidak dikenali dibuang.
+  (MIT, Apache 2.0, BSD, Detection Rule License 1.1, CC BY 4.0, CC BY-SA 4.0, Elastic License 2.0).
+  Peraturan tanpa lesen, GPL, bukan komersial dan lesen tidak dikenali dibuang.
+- Peraturan berkualiti rendah (meta quality < 70 daripada YARA-Forge) dibuang.
 - Peraturan dikekalkan tanpa ubahan (termasuk meta author/reference) untuk atribusi.
 - Kategori yang kerap memberi amaran palsu (alat penggodam, "suspicious", anomali) dibuang.
 - Setiap peraturan dikompil dengan yara-python versi yang sama dengan Deduxion (4.1.x);
@@ -13,19 +14,26 @@ Output: <out>/deduxion.yar, <out>/severity.txt (nama;H|M), <out>/ATTRIBUTION.md
 import io, os, re, sys, urllib.request, zipfile
 import yara
 
-URL = "https://github.com/YARAHQ/yara-forge/releases/latest/download/yara-forge-rules-core.zip"
+URLS = ["https://github.com/YARAHQ/yara-forge/releases/latest/download/yara-forge-rules-extended.zip",
+        "https://github.com/YARAHQ/yara-forge/releases/latest/download/yara-forge-rules-core.zip"]
+MIN_QUALITY = 70
+# Elastic Security: peraturan YARA Windows (Elastic License 2.0), diambil terus dari repo kerana tiada dalam YARA-Forge
+ELASTIC = "https://github.com/elastic/protections-artifacts/archive/refs/heads/main.zip"
+ELASTIC_SKIP = re.compile(r"^(Windows|Multi)_(Hacktool|VulnDriver|PUP|Generic)_", re.I)
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out/yara"
 SRC = sys.argv[2] if len(sys.argv) > 2 else None  # fail .yar setempat (ujian)
 
 ALLOWED = [
-    ("MIT", re.compile(r"\bMIT\b")),
+    ("MIT", re.compile(r"\bMIT\b|Permission is hereby granted, free of charge")),
     ("Apache 2.0", re.compile(r"Apache License", re.I)),
     ("BSD", re.compile(r"\bBSD\b|Redistribution and use in source and binary forms", re.I)),
     ("DRL 1.1", re.compile(r"Detection Rule License|DRL[- ]1\.1", re.I)),
     ("CC BY-SA 4.0", re.compile(r"CC BY-SA 4\.0|Attribution-ShareAlike 4\.0", re.I)),
     ("CC BY 4.0", re.compile(r"CC BY 4\.0|Creative Commons Attribution 4\.0", re.I)),
+    # ELv2 membenarkan pengedaran dalam produk (larangan hanya untuk perkhidmatan terurus & memintas kunci lesen)
+    ("Elastic License 2.0", re.compile(r"Elastic License 2\.0|Elastic License v2|\bELv2\b", re.I)),
 ]
-DENY = re.compile(r"GNU GENERAL PUBLIC|\bGPL\b|Elastic License|NO LICENSE SET|non-commercial|NonCommercial", re.I)
+DENY = re.compile(r"GNU GENERAL PUBLIC|\bGPL\b|NO LICENSE SET|non-commercial|NonCommercial", re.I)
 NOISY = re.compile(r"_(SUSP|HKTL|HKTL|PUA|ANOMALY|GEN_Susp|Generic_Suspicious|OBFUSC|DEMO|TEST)_|_SUSP$|_HKTL$|_PUA$", re.I)
 RULE_START = re.compile(r"^(?:(?:private|global)\s+)*rule\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 
@@ -83,8 +91,17 @@ def main():
     if SRC:
         text = open(SRC, encoding="utf-8", errors="replace").read()
     else:
-        with urllib.request.urlopen(urllib.request.Request(URL, headers={"User-Agent": "Deduxion-Feed/1.0"}), timeout=180) as r:
-            z = zipfile.ZipFile(io.BytesIO(r.read()))
+        z = None
+        for url in URLS:
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Deduxion-Feed/1.0"}), timeout=300) as r:
+                    z = zipfile.ZipFile(io.BytesIO(r.read()))
+                print("YARA-Forge: " + url.rsplit("/", 1)[1])
+                break
+            except Exception as e:  # noqa: BLE001
+                print(f"YARA-Forge {url.rsplit('/', 1)[1]} gagal ({type(e).__name__})")
+        if z is None:
+            sys.exit(1)
         name = next(n for n in z.namelist() if n.endswith(".yar"))
         text = z.read(name).decode("utf-8", "replace")
 
@@ -92,7 +109,7 @@ def main():
     imports = "\n".join(re.findall(r'^import\s+"[a-z]+"', text[:header_end], re.M)) + "\n"
     blocks = text[header_end:].split("/*\n * YARA Rule Set")[1:]
 
-    kept, sev, attrib, stats = [], [], {}, {"lesen": 0, "bising": 0, "kompil": 0}
+    kept, sev, attrib, stats = [], [], {}, {"lesen": 0, "bising": 0, "kompil": 0, "kualiti": 0}
     for b in blocks:
         repo = (re.search(r"Repository: (\S+)", b) or [None, "?"])[1]
         lic_text = b.split(" * LICENSE", 1)[1].split("*/", 1)[0] if " * LICENSE" in b else ""
@@ -106,6 +123,10 @@ def main():
             if NOISY.search(name):
                 stats["bising"] += 1
                 continue
+            q = re.search(r"\n\s+quality = (-?\d+)", body)
+            if q and int(q.group(1)) < MIN_QUALITY:
+                stats["kualiti"] += 1
+                continue
             try:
                 yara.compile(source=imports + body)
             except Exception:  # noqa: BLE001
@@ -118,6 +139,46 @@ def main():
             a = attrib.setdefault(repo, [lic, 0])
             a[1] += 1
 
+    # Peraturan Elastic Security (pilihan)
+    if not SRC:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(ELASTIC, headers={"User-Agent": "Deduxion-Feed/1.0"}), timeout=300) as r:
+                ez = zipfile.ZipFile(io.BytesIO(r.read()))
+            names_seen = {n.split(";")[0] for n in sev}
+            n_el = 0
+            for fn in ez.namelist():
+                base = fn.rsplit("/", 1)[-1]
+                if "/yara/rules/" not in fn or not base.endswith(".yar") or not base.startswith(("Windows_", "Multi_")):
+                    continue
+                ftext = ez.read(fn).decode("utf-8", "replace")
+                fimports = "\n".join(re.findall(r'^import\s+"[a-z]+"', ftext, re.M)) + "\n"
+                for name, body in split_rules(ftext):
+                    if ELASTIC_SKIP.search(name) or name in names_seen:
+                        stats["bising"] += 1
+                        continue
+                    if not classify((re.search(r'license = "([^"]*)"', body) or [None, ""])[1]):
+                        stats["lesen"] += 1
+                        continue
+                    try:
+                        yara.compile(source=fimports + body)
+                    except Exception:  # noqa: BLE001
+                        stats["kompil"] += 1
+                        continue
+                    sv = re.search(r"\n\s+severity = (\d+)", body)
+                    kept.append(body)
+                    sev.append(f"{name};{'H' if (int(sv.group(1)) if sv else 60) >= 75 else 'M'}")
+                    imports_needed = set(re.findall(r'^import\s+"[a-z]+"', fimports, re.M)) - set(re.findall(r'^import\s+"[a-z]+"', imports, re.M))
+                    if imports_needed:
+                        imports = imports + "\n".join(sorted(imports_needed)) + "\n"
+                    names_seen.add(name)
+                    n_el += 1
+            if n_el:
+                a = attrib.setdefault("https://github.com/elastic/protections-artifacts", ["Elastic License 2.0", 0])
+                a[1] += n_el
+            print(f"Elastic Security: {n_el} peraturan")
+        except Exception as e:  # noqa: BLE001
+            print(f"Elastic Security gagal ({type(e).__name__}) — dilangkau")
+
     if len(kept) < 100:
         print(f"RALAT: hanya {len(kept)} peraturan YARA — tidak diterbitkan", file=sys.stderr)
         sys.exit(1)
@@ -128,10 +189,12 @@ def main():
     open(os.path.join(OUT, "severity.txt"), "w").write("\n".join(sev) + "\n")
     with open(os.path.join(OUT, "ATTRIBUTION.md"), "w", encoding="utf-8") as f:
         f.write("# Atribusi peraturan YARA\n\nDikumpul melalui YARA-Forge (https://github.com/YARAHQ/yara-forge). "
-                "Setiap peraturan dikekalkan tanpa ubahan bersama meta pengarang dan rujukannya.\n\n| Repositori | Lesen | Peraturan |\n|---|---|---|\n")
+                "Setiap peraturan dikekalkan tanpa ubahan bersama meta pengarang dan rujukannya.\n\n"
+                "Peraturan berlesen Elastic License 2.0 (Elastic N.V.) tertakluk kepada terma di https://www.elastic.co/licensing/elastic-license\n\n"
+                "| Repositori | Lesen | Peraturan |\n|---|---|---|\n")
         for repo, (lic, n) in sorted(attrib.items(), key=lambda kv: -kv[1][1]):
             f.write(f"| {repo} | {lic} | {n} |\n")
-    print(f"YARA: {len(kept)} disimpan; dibuang: {stats['lesen']} (lesen), {stats['bising']} (bising), {stats['kompil']} (tidak serasi)")
+    print(f"YARA: {len(kept)} disimpan; dibuang: {stats['lesen']} (lesen), {stats['bising']} (bising), {stats['kualiti']} (kualiti rendah), {stats['kompil']} (tidak serasi)")
 
 
 if __name__ == "__main__":

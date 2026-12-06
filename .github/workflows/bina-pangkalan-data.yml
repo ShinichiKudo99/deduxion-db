@@ -17,7 +17,7 @@ jobs:
   bina:
     if: github.repository_owner == 'ShinichiKudo99'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: write         # hanya untuk menerbitkan Release db-latest
     steps:
