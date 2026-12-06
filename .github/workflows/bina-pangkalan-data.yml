@@ -50,6 +50,7 @@ jobs:
       - name: Bina dan tandatangan pakej
         env:
           ABUSE_CH_KEY: ${{ secrets.ABUSE_CH_KEY }}
+          LAB_URL: ${{ secrets.LAB_URL }}
           DEDUXION_SIGNING_KEY: ${{ secrets.DEDUXION_SIGNING_KEY }}
         run: python3 -I feed/build_db.py out
 

@@ -32,3 +32,8 @@ Terbitkan Release bertag `vX.Y.Z` yang mengandungi `Deduxion-Setup-X.Y.Z.exe`. W
 `terbit-aplikasi.yml` mengira SHA-256 pemasang, menandatangani `app.json` dengan kunci yang sama
 seperti pangkalan data, dan menerbitkannya di Release **app-latest**. Deduxion hanya memasang versi
 yang tandatangannya sah, alamatnya dalam repo ini, dan cap jarinya sepadan.
+
+## Lab Deduxion
+Laporan pengguna (virus yang terlepas / salah kesan) diterima oleh pelayan Cloudflare berasingan, bukan repo ini.
+Repo ini hanya menerbitkan senarai hash yang **disahkan oleh pemilik** (`signatures/lab.txt`, `selamat/lab.txt` dalam pakej bertandatangan).
+Tiada sampel virus atau fail pengguna disimpan di sini. Lihat [lab/README.md](lab/README.md) dan [lab/PANDUAN-CLOUDFLARE.md](lab/PANDUAN-CLOUDFLARE.md).

@@ -170,6 +170,47 @@ def lines(data):
     return data.decode("utf-8", "replace").splitlines()
 
 
+# Lab Deduxion: senarai hash yang disahkan oleh pemilik (pilihan; jika Lab belum dipasang, tiada apa berubah)
+LAB_VIRUS = re.compile(r"^([0-9a-f]{64});(Deduxion\.Lab\.[A-Za-z0-9][A-Za-z0-9._-]{0,59})$")
+LAB_MAX_VIRUS, LAB_MAX_SELAMAT = 50_000, 5_000
+
+
+def lab_url():
+    """Alamat Lab daripada rahsia LAB_URL — hanya https://hos (tanpa laluan)."""
+    u = os.environ.get("LAB_URL", "").strip().rstrip("/")
+    return u if re.fullmatch(r"https://[a-z0-9.-]+\.[a-z]{2,63}", u) else None
+
+
+def lab_lists(base):
+    """Pulangkan ({sha: nama} virus, set sha selamat), atau None jika Lab tidak dapat dicapai.
+    Senarai yang rosak atau terlalu besar diabaikan."""
+    virus, safe = {}, set()
+    if not base:
+        print("Lab Deduxion: belum dipasang (LAB_URL tiada)")
+        return virus, safe
+    v = fetch(base + "/v1/disahkan.txt", label="Lab (virus)", optional=True)
+    s = fetch(base + "/v1/selamat.txt", label="Lab (selamat)", optional=True)
+    if v is None or s is None:
+        return None
+    if v:
+        for l in lines(v):
+            m = LAB_VIRUS.match(l.strip())
+            if m:
+                virus[m.group(1)] = m.group(2)
+        if len(virus) > LAB_MAX_VIRUS:
+            print(f"Lab Deduxion: senarai virus terlalu besar ({len(virus)}) — diabaikan")
+            virus = {}
+    if s:
+        safe = {l.strip() for l in lines(s) if SHA256.match(l.strip()) and l.strip() == l.strip().lower()}
+        if len(safe) > LAB_MAX_SELAMAT:
+            print(f"Lab Deduxion: senarai selamat terlalu besar ({len(safe)}) — diabaikan")
+            safe = set()
+    for h in safe:
+        virus.pop(h, None)
+    print(f"Lab Deduxion: {len(virus)} virus disahkan, {len(safe)} fail selamat")
+    return virus, safe
+
+
 def main():
     key = os.environ.get("ABUSE_CH_KEY", "").strip().strip('"').strip("'")
     signing = os.environ.get("DEDUXION_SIGNING_KEY", "")
@@ -242,6 +283,27 @@ def main():
             stalker = []
     print(f"Domain stalkerware: {len(stalker)}")
 
+    # 3c) Lab Deduxion: virus yang disahkan pemilik, dan salah kesan yang dibetulkan
+    lab = lab_url()
+    got = lab_lists(lab)
+    if got is None:
+        # Lab tidak dapat dicapai: guna senarai daripada pakej sebelum ini supaya pengesanan tidak hilang
+        got = ({}, set())
+        if prev:
+            try:
+                with zipfile.ZipFile(io.BytesIO(prev)) as z:
+                    for l in z.read("signatures/lab.txt").decode().splitlines():
+                        m = LAB_VIRUS.match(l.strip())
+                        if m:
+                            got[0][m.group(1)] = m.group(2)
+                    got[1].update(l.strip() for l in z.read("selamat/lab.txt").decode().splitlines() if SHA256.match(l.strip()))
+            except Exception:  # noqa: BLE001
+                pass
+        print(f"Lab Deduxion: tidak dapat dicapai — guna senarai sebelum ini ({len(got[0])} virus, {len(got[1])} selamat)")
+    lab_virus, lab_safe = got
+    if lab_safe:
+        keep = [h for h in keep if h not in lab_safe]
+
     # 4) Pakej (format sama seperti DatabasePackage dalam Deduxion)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
@@ -252,7 +314,8 @@ def main():
     else:
         print("Peraturan YARA tidak dibina dalam larian ini — pakej tanpa YARA")
     manifest = {"Created": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "Version": "feed-" + now.strftime("%Y%m%d.%H%M"),
-                "Hashes": len(keep), "Urls": len(urls) + len(tf_urls) + len(tf_doms), "Yara": yara_n, "Ips": len(c2)}
+                "Hashes": len(keep), "Urls": len(urls) + len(tf_urls) + len(tf_doms), "Yara": yara_n, "Ips": len(c2),
+                "Lab": len(lab_virus), "LabSelamat": len(lab_safe)}
     os.makedirs(OUT, exist_ok=True)
     zpath = os.path.join(OUT, "deduxion-db.zip")
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -272,6 +335,12 @@ def main():
             z.writestr("stalkerware/domains.txt", "\n".join(stalker) + "\n")
             z.writestr("stalkerware/ATTRIBUTION.md", "Senarai domain daripada https://github.com/AssoEchap/stalkerware-indicators "
                        "(Echap), dilesenkan CC BY 4.0. Diubah: hanya medan 'websites' diambil.\n")
+        # Lab Deduxion: senarai penuh setiap kali (keputusan yang ditarik balik turut hilang pada pengguna)
+        if lab:
+            z.writestr("lab/url.txt", lab + "\n")
+            z.writestr("signatures/lab.txt", "\n".join([f"# Lab Deduxion (disahkan) {stamp}"]
+                                                       + [f"{h};{n}" for h, n in sorted(lab_virus.items())]) + "\n")
+            z.writestr("selamat/lab.txt", "\n".join([f"# Lab Deduxion (selamat) {stamp}"] + sorted(lab_safe)) + "\n")
         z.writestr("manifest.json", json.dumps(manifest))
 
     # 5) Tandatangan ECDSA P-256 / SHA-256 (DER, base64) — disahkan oleh aplikasi sebelum diimport
