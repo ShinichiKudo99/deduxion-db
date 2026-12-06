@@ -260,9 +260,12 @@ def clamav_patterns(files):
     yarc = None
     try:
         compiled = yara.compile(source=full + "\n" + clamav_yara.PROBE + "\n")
-        buf = io.BytesIO()
-        compiled.save(file=buf)
-        yarc = buf.getvalue()
+        # Simpan ke laluan fail (save(file=...) dalam yara-python 4.1.3 boleh crash)
+        with tempfile.TemporaryDirectory() as td:
+            yp = os.path.join(td, "clamav.yarc")
+            compiled.save(yp)
+            with open(yp, "rb") as fh:
+                yarc = fh.read()
         log(f"ClamAV corak: terkompil {len(yarc):,} bait (YARA {yara.YARA_VERSION})")
     except Exception as e:  # noqa: BLE001
         log(f"ClamAV corak: kompil penuh gagal ({type(e).__name__}) — hanya sumber diterbitkan")

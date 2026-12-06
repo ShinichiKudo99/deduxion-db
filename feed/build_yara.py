@@ -41,6 +41,26 @@ NOISY = re.compile(r"_(SUSP|HKTL|HKTL|PUA|ANOMALY|GEN_Susp|Generic_Suspicious|OB
 RULE_START = re.compile(r"^(?:(?:private|global)\s+)*rule\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 
 
+_SUPPORTED = {}
+
+
+def supported_imports(lines):
+    """Hanya modul yang wujud dalam versi YARA ini (cth. modul "string" hanya ada sejak 4.3, enjin Deduxion 4.1).
+    Peraturan yang menggunakan modul yang tiada akan gagal dikompil dan dibuang."""
+    out = []
+    for l in lines:
+        if l not in _SUPPORTED:
+            try:
+                yara.compile(source=l + "\nrule __t { condition: true }")
+                _SUPPORTED[l] = True
+            except Exception:  # noqa: BLE001
+                _SUPPORTED[l] = False
+                print(f"Modul tidak disokong oleh YARA {yara.YARA_VERSION}: {l}")
+        if _SUPPORTED[l] and l not in out:
+            out.append(l)
+    return "\n".join(out) + "\n"
+
+
 def classify(text):
     if not text or DENY.search(text):
         return None
@@ -109,7 +129,7 @@ def main():
         text = z.read(name).decode("utf-8", "replace")
 
     header_end = text.find("/*\n * YARA Rule Set")
-    imports = "\n".join(re.findall(r'^import\s+"[a-z]+"', text[:header_end], re.M)) + "\n"
+    imports = supported_imports(re.findall(r'^import\s+"[a-z]+"', text[:header_end], re.M))
     blocks = text[header_end:].split("/*\n * YARA Rule Set")[1:]
 
     kept, sev, attrib, stats = [], [], {}, {"lesen": 0, "bising": 0, "kompil": 0, "kualiti": 0}
@@ -154,7 +174,7 @@ def main():
                 if "/yara/rules/" not in fn or not base.endswith(".yar") or not base.startswith(("Windows_", "Multi_")):
                     continue
                 ftext = ez.read(fn).decode("utf-8", "replace")
-                fimports = "\n".join(re.findall(r'^import\s+"[a-z]+"', ftext, re.M)) + "\n"
+                fimports = supported_imports(re.findall(r'^import\s+"[a-z]+"', ftext, re.M))
                 for name, body in split_rules(ftext):
                     if ELASTIC_SKIP.search(name) or name in names_seen:
                         stats["bising"] += 1
@@ -194,7 +214,7 @@ def main():
                 if "/yara/" not in fn or not fn.endswith((".yar", ".yara")):
                     continue
                 ftext = sz.read(fn).decode("utf-8", "replace")
-                fimports = "\n".join(re.findall(r'^import\s+"[a-z]+"', ftext, re.M)) + "\n"
+                fimports = supported_imports(re.findall(r'^import\s+"[a-z]+"', ftext, re.M))
                 for name, body in split_rules(ftext):
                     if NOISY.search(name) or name.upper() in seen_upper or ("SIGNATURE_BASE_" + name.upper()) in seen_upper:
                         stats["bising"] += 1
