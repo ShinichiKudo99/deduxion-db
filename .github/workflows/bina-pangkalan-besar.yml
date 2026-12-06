@@ -1,6 +1,6 @@
 name: Bina pangkalan data besar
 
-# Pangkalan Data Besar: MalwareBazaar penuh + tandatangan hash ClamAV. Dibina sekali sehari.
+# Pangkalan Data Besar: MalwareBazaar penuh + tandatangan hash dan corak ClamAV. Dibina sekali sehari.
 # Hanya berjalan mengikut jadual atau bila dijalankan sendiri oleh pemilik repo (tiada pencetus pull_request).
 on:
   schedule:
@@ -17,7 +17,7 @@ jobs:
   bina:
     if: github.repository_owner == 'ShinichiKudo99'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: write         # hanya untuk menerbitkan Release db-besar
     steps:
@@ -39,11 +39,30 @@ jobs:
           /tmp/cvd/bin/cvd update
           ls -la /tmp/clamav-db
 
+      # yara-python 4.1.3 (untuk menukar tandatangan corak ClamAV) = versi enjin YARA yang sama dalam Deduxion (libyara 4.1.x).
+      # Kod sumber disemak dengan SHA-256 sebelum dibina.
+      - name: Pasang yara-python 4.1.3
+        id: yara
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/yv
+          /tmp/yv/bin/pip install --quiet setuptools==75.8.0
+          /tmp/yv/bin/pip download --quiet --no-deps --no-binary :all: yara-python==4.1.3 -d /tmp/ysrc
+          echo "348d80039c3b499ad8ec9ce02ceaef0c1d5b7282b84e3b6fe6adb6a158c8e0cf  /tmp/ysrc/yara-python-4.1.3.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/ysrc/yara-python-4.1.3.tar.gz -C /tmp/ysrc
+          cd /tmp/ysrc/yara-python-4.1.3
+          /tmp/yv/bin/python setup.py -q build --enable-dotnet
+          /tmp/yv/bin/python setup.py -q install
+
       - name: Bina dan tandatangan pakej besar
         env:
           ABUSE_CH_KEY: ${{ secrets.ABUSE_CH_KEY }}
           DEDUXION_SIGNING_KEY: ${{ secrets.DEDUXION_SIGNING_KEY }}
-        run: python3 -I feed/build_big.py out-besar /tmp/clamav-db
+        run: |
+          py=python3
+          if [ -x /tmp/yv/bin/python ]; then py=/tmp/yv/bin/python; fi
+          "$py" -I feed/build_big.py out-besar /tmp/clamav-db
 
       - name: Terbitkan ke Release db-besar
         env:

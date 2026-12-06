@@ -20,6 +20,9 @@ MIN_QUALITY = 70
 # Elastic Security: peraturan YARA Windows (Elastic License 2.0), diambil terus dari repo kerana tiada dalam YARA-Forge
 ELASTIC = "https://github.com/elastic/protections-artifacts/archive/refs/heads/main.zip"
 ELASTIC_SKIP = re.compile(r"^(Windows|Multi)_(Hacktool|VulnDriver|PUP|Generic)_", re.I)
+# signature-base (Florian Roth / Nextron, Detection Rule License 1.1): peraturan yang belum dibawa YARA-Forge
+SIGBASE = "https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip"
+SIGBASE_MIN_SCORE = 75
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out/yara"
 SRC = sys.argv[2] if len(sys.argv) > 2 else None  # fail .yar setempat (ujian)
 
@@ -178,6 +181,46 @@ def main():
             print(f"Elastic Security: {n_el} peraturan")
         except Exception as e:  # noqa: BLE001
             print(f"Elastic Security gagal ({type(e).__name__}) — dilangkau")
+
+    # signature-base terus (pilihan): hanya peraturan skor tinggi yang belum ada (YARA-Forge menamakan semula
+    # peraturannya sebagai SIGNATURE_BASE_<NAMA>). Peraturan yang memerlukan pemboleh ubah luaran gagal dikompil dan dibuang.
+    if not SRC:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(SIGBASE, headers={"User-Agent": "Deduxion-Feed/1.0"}), timeout=300) as r:
+                sz = zipfile.ZipFile(io.BytesIO(r.read()))
+            seen_upper = {n.split(";")[0].upper() for n in sev}
+            n_sb = 0
+            for fn in sz.namelist():
+                if "/yara/" not in fn or not fn.endswith((".yar", ".yara")):
+                    continue
+                ftext = sz.read(fn).decode("utf-8", "replace")
+                fimports = "\n".join(re.findall(r'^import\s+"[a-z]+"', ftext, re.M)) + "\n"
+                for name, body in split_rules(ftext):
+                    if NOISY.search(name) or name.upper() in seen_upper or ("SIGNATURE_BASE_" + name.upper()) in seen_upper:
+                        stats["bising"] += 1
+                        continue
+                    sc = re.search(r"\n\s+score = (\d+)", body)
+                    if not sc or int(sc.group(1)) < SIGBASE_MIN_SCORE:
+                        stats["kualiti"] += 1
+                        continue
+                    try:
+                        yara.compile(source=fimports + body, error_on_warning=True)
+                    except Exception:  # noqa: BLE001
+                        stats["kompil"] += 1
+                        continue
+                    kept.append(body)
+                    sev.append(f"{name};H")
+                    need = set(re.findall(r'^import\s+"[a-z]+"', fimports, re.M)) - set(re.findall(r'^import\s+"[a-z]+"', imports, re.M))
+                    if need:
+                        imports = imports + "\n".join(sorted(need)) + "\n"
+                    seen_upper.add(name.upper())
+                    n_sb += 1
+            if n_sb:
+                a = attrib.setdefault("https://github.com/Neo23x0/signature-base", ["DRL 1.1", 0])
+                a[1] += n_sb
+            print(f"signature-base: {n_sb} peraturan tambahan")
+        except Exception as e:  # noqa: BLE001
+            print(f"signature-base gagal ({type(e).__name__}) — dilangkau")
 
     if len(kept) < 100:
         print(f"RALAT: hanya {len(kept)} peraturan YARA — tidak diterbitkan", file=sys.stderr)

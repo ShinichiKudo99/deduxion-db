@@ -13,7 +13,10 @@ Format (dalam zip):
                                     (awalan = 8 bait pertama hash, big-endian, disusun menaik)
   besar/names.txt                 : satu nama ancaman setiap baris (id = nombor baris, dari 0)
   manifest.json                   : {"Kind":"besar", Created, Version, Sha256, Md5, Names, Sources}
-Hanya pustaka standard Python + openssl.
+  besar/clamav.yar, clamav-severity.txt : tandatangan corak ClamAV (.ndb/.ldb) yang ditukar ke YARA
+                                    (severity: "peraturan;H|M;nama ClamAV"), dan clamav.yarc = versi terkompil
+                                    (yara-python 4.1.3, sama dengan enjin Deduxion) supaya aplikasi tidak perlu mengkompil.
+Pustaka standard Python + openssl; yara-python (pilihan) untuk tandatangan corak.
 """
 import base64, csv, io, json, os, re, struct, subprocess, sys, tarfile, tempfile, urllib.error, urllib.request, zipfile
 from datetime import datetime, timezone
@@ -29,6 +32,12 @@ PLATFORMS = {"win", "doc", "xls", "ppt", "pdf", "js", "vbs", "html", "rtf", "swf
 # Jenis fail MalwareBazaar yang tidak berjalan pada Windows
 MB_SKIP_TYPES = {"apk", "elf", "sh", "macho", "dmg", "ipa", "deb", "rpm"}
 MAX_ENTRIES = 15_000_000
+# Had peraturan corak: setiap peraturan menambah masa imbasan, jadi yang terbaharu (daily) dan logik (.ldb) didahulukan
+MAX_PATTERNS = 50_000
+PATTERN_ORDER = ["daily.ldb", "daily.ldu", "daily.ndb", "daily.ndu", "main.ldb", "main.ldu", "main.ndb", "main.ndu"]
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import clamav_yara  # noqa: E402
 
 
 def log(msg):
@@ -140,7 +149,7 @@ def read_cvd(path):
             raise ValueError("bukan fail CVD")
         with tarfile.open(fileobj=f, mode="r|gz") as t:
             for m in t:
-                if m.isfile() and re.search(r"\.(hdb|hsb|hdu|hsu|fp|sfp)$|^COPYING$", m.name):
+                if m.isfile() and re.search(r"\.(hdb|hsb|hdu|hsu|fp|sfp|ndb|ndu|ldb|ldu|ign|ign2)$|^COPYING$", m.name):
                     out[m.name] = t.extractfile(m).read()
     return out
 
@@ -179,7 +188,7 @@ def clamav(cvd_dir, sha, md5, names):
                     fp.add(h)
     n = 0
     for name, data in files.items():
-        if name.endswith((".fp", ".sfp")):
+        if not name.endswith((".hdb", ".hsb", ".hdu", ".hsu")):
             continue
         for l in data.decode("utf-8", "replace").splitlines():
             parts = l.strip().split(":")
@@ -196,7 +205,68 @@ def clamav(cvd_dir, sha, md5, names):
                 continue  # SHA-1 tidak digunakan
             n += 1
     log(f"ClamAV: {n} hash (Windows, tanpa positif palsu rasmi)")
+    clamav.files = files
     return n, copying
+
+
+def clamav_patterns(files):
+    """Tukar .ndb/.ldb ke YARA. Pulangkan (teks .yar, baris severity, bait .yarc atau None)."""
+    try:
+        import yara  # noqa: PLC0415
+    except ImportError:
+        log("ClamAV corak: yara-python tiada — dilangkau")
+        return None, None, None
+    ignored = set()
+    for name, data in files.items():
+        if name.endswith((".ign", ".ign2")):
+            for l in data.decode("utf-8", "replace").splitlines():
+                parts = l.strip().split(":")
+                if parts and parts[0]:
+                    ignored.add((parts[2] if name.endswith(".ign") and len(parts) > 2 else parts[0]).strip())
+    rules, sev, seen, n = [], [], set(), 0
+    skipped = {"platform": 0, "diabaikan": 0, "kompil": 0, "had": 0}
+    for fname in PATTERN_ORDER:
+        data = files.get(fname)
+        if not data:
+            continue
+        kind = "ldb" if fname.endswith(("ldb", "ldu")) else "ndb"
+        before = len(rules)
+        for name, strings, cond, uses_pe in clamav_yara.convert_file(kind, data.decode("utf-8", "replace")):
+            if len(rules) >= MAX_PATTERNS:
+                skipped["had"] += 1
+                continue
+            if not clam_platform_ok(name):
+                skipped["platform"] += 1
+                continue
+            if name in ignored or name in seen:
+                skipped["diabaikan"] += 1
+                continue
+            n += 1
+            rid = clamav_yara.ident(name, n)
+            text = clamav_yara.rule_text(rid, name, strings, cond, uses_pe)
+            try:
+                yara.compile(source='import "pe"\n' + text, error_on_warning=True)
+            except Exception:  # noqa: BLE001  (lambat/tidak serasi)
+                skipped["kompil"] += 1
+                continue
+            seen.add(name)
+            rules.append(text)
+            sev.append(f"{rid};{'M' if name.startswith('PUA.') else 'H'};{norm_clam(name)}")
+        log(f"ClamAV corak {fname}: {len(rules) - before} peraturan (dilangkau penukar: {getattr(clamav_yara.convert_file, 'skipped', {})})")
+    log(f"ClamAV corak: {len(rules)} peraturan; dibuang {skipped}")
+    if not rules:
+        return None, None, None
+    full = 'import "pe"\n\n' + "\n\n".join(rules) + "\n"
+    yarc = None
+    try:
+        compiled = yara.compile(source=full + "\n" + clamav_yara.PROBE + "\n")
+        buf = io.BytesIO()
+        compiled.save(file=buf)
+        yarc = buf.getvalue()
+        log(f"ClamAV corak: terkompil {len(yarc):,} bait (YARA {yara.YARA_VERSION})")
+    except Exception as e:  # noqa: BLE001
+        log(f"ClamAV corak: kompil penuh gagal ({type(e).__name__}) — hanya sumber diterbitkan")
+    return full, sev, yarc
 
 
 # ------------------------------------------------------------------ format
@@ -232,6 +302,7 @@ def main():
     names, sha, md5 = Names(), {}, {}
     mb = malwarebazaar_full(key, sha, names) if key else 0
     clam, copying = clamav(CVD_DIR, sha, md5, names)
+    pat_src, pat_sev, pat_yarc = clamav_patterns(getattr(clamav, "files", {})) if clam else (None, None, None)
     if mb + clam < 100_000:
         fail(f"Terlalu sedikit hash ({mb + clam}) — pangkalan data besar tidak diterbitkan")
     total = len(sha) + len(md5)
@@ -244,15 +315,18 @@ def main():
         sources.append("MalwareBazaar")
     if clam:
         sources.append("ClamAV")
+    if pat_src:
+        sources.append("ClamAV (corak)")
     manifest = {"Kind": "besar", "Created": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "Version": "besar-" + now.strftime("%Y%m%d.%H%M"),
-                "Sha256": len(sha), "Md5": len(md5), "Names": len(names.list), "Sources": sources}
+                "Sha256": len(sha), "Md5": len(md5), "Names": len(names.list), "Patterns": len(pat_sev or []), "Sources": sources}
     os.makedirs(OUT, exist_ok=True)
     zpath = os.path.join(OUT, "deduxion-db-besar.zip")
     attribution = ["# Atribusi Pangkalan Data Besar Deduxion", ""]
     if mb:
         attribution.append("- MalwareBazaar (abuse.ch / Spamhaus): hash SHA-256 dan nama keluarga. Digunakan di bawah Terma Penggunaan abuse.ch (bukan untuk tujuan komersial).")
     if clam:
-        attribution.append("- ClamAV (Cisco Talos): tandatangan hash daripada main.cvd dan daily.cvd. Pangkalan data ClamAV dilesenkan di bawah "
+        attribution.append("- ClamAV (Cisco Talos): tandatangan hash daripada main.cvd dan daily.cvd"
+                           + (", serta tandatangan corak (.ndb/.ldb) yang ditukar kepada peraturan YARA" if pat_src else "") + ". Pangkalan data ClamAV dilesenkan di bawah "
                            "GNU GPL (lihat COPYING-ClamAV.txt). Diubah: hanya hash fail bagi platform Windows diambil, nama diringkaskan, "
                            "dan hash dalam senarai positif palsu rasmi dibuang. Data asal: https://www.clamav.net/")
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -262,6 +336,11 @@ def main():
         z.writestr("besar/ATTRIBUTION.md", "\n".join(attribution) + "\n")
         if clam and copying:
             z.writestr("besar/COPYING-ClamAV.txt", copying)
+        if pat_src:
+            z.writestr("besar/clamav.yar", pat_src)
+            z.writestr("besar/clamav-severity.txt", "\n".join(pat_sev) + "\n")
+            if pat_yarc:
+                z.writestr("besar/clamav.yarc", pat_yarc)
         z.writestr("manifest.json", json.dumps(manifest))
     manifest["Size"] = os.path.getsize(zpath)
 

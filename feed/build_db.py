@@ -54,12 +54,48 @@ SHARED = {"github.com", "raw.githubusercontent.com", "githubusercontent.com", "g
 TF_FILE = hashlib.sha256(TF.encode()).hexdigest().upper()[:16] + ".lst"
 
 
+# Pelayan kawalan (C2) botnet: alamat IP (abuse.ch, tanpa kunci). Disimpan dalam ip/c2.txt sebagai "ip;keluarga".
+FEODO = "https://feodotracker.abuse.ch/downloads/ipblocklist.json"
+SSLBL_IP = "https://sslbl.abuse.ch/blacklist/sslipblacklist.csv"
+IPV4 = re.compile(r"^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$")
+
+
+def ip_public(ip):
+    a, b = (int(x) for x in ip.split(".")[:2])
+    return not (a in (0, 10, 127) or a >= 224 or (a == 169 and b == 254) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 100 and 64 <= b <= 127))
+
+
+def c2_ips():
+    """Feodo Tracker + SSLBL. Pulangkan {ip: keluarga}. Pilihan: kosong jika gagal."""
+    out = {}
+    data = fetch(FEODO, label="Feodo Tracker", optional=True)
+    if data:
+        try:
+            for e in json.loads(data.decode("utf-8", "replace")):
+                ip = str(e.get("ip_address", "")).strip()
+                if IPV4.match(ip) and ip_public(ip):
+                    out.setdefault(ip, (e.get("malware") or "Botnet C2").strip()[:60])
+        except (ValueError, AttributeError):
+            print("Feodo Tracker: format tidak dikenali — dilangkau")
+    n_feodo = len(out)
+    data = fetch(SSLBL_IP, label="SSLBL", optional=True)
+    if data:
+        for l in lines(data):
+            if not l or l.startswith("#"):
+                continue
+            f = [x.strip() for x in l.split(",")]
+            if len(f) >= 2 and IPV4.match(f[1]) and ip_public(f[1]):
+                out.setdefault(f[1], "Botnet C2 (SSLBL)")
+    print(f"IP C2: Feodo Tracker {n_feodo}, SSLBL {len(out) - n_feodo}")
+    return out
+
+
 def threatfox(key):
-    """Pulangkan (sha256, urls, domains, spy_domains). Pilihan: pulangkan kosong jika gagal."""
+    """Pulangkan (sha256, urls, domains, spy_domains, {ip: keluarga}). Pilihan: pulangkan kosong jika gagal."""
     data = fetch(TF, key, "ThreatFox", optional=True)
     if not data:
-        return [], [], [], []
-    sha, urls, doms, spy = [], [], [], []
+        return [], [], [], [], {}
+    sha, urls, doms, spy, ips = [], [], [], [], {}
     header = None
     for row in csv.reader(io.StringIO(data.decode("utf-8", "replace")), skipinitialspace=True):
         if not row:
@@ -88,8 +124,12 @@ def threatfox(key):
             doms.append(d)
             if SPY.search(fam):
                 spy.append(d)
-    print(f"ThreatFox: {len(sha)} hash, {len(urls)} pautan, {len(doms)} domain ({len(spy)} pengintip/pencuri)")
-    return sha, urls, sorted(set(doms)), sorted(set(spy))
+        elif typ == "ip:port" and conf >= 75:
+            ip = val.rsplit(":", 1)[0].strip()
+            if IPV4.match(ip) and ip_public(ip):
+                ips.setdefault(ip, (fam or "C2")[:60])
+    print(f"ThreatFox: {len(sha)} hash, {len(urls)} pautan, {len(doms)} domain ({len(spy)} pengintip/pencuri), {len(ips)} IP C2")
+    return sha, urls, sorted(set(doms)), sorted(set(spy)), ips
 
 
 # Nama fail mesti sama dengan UrlChecker.StableName(UrlhausRecent) dalam aplikasi
@@ -166,7 +206,10 @@ def main():
                 break
     if seen < 50:
         fail(f"MalwareBazaar memulangkan terlalu sedikit hash ({seen}) — tidak diterbitkan")
-    tf_sha, tf_urls, tf_doms, tf_spy = threatfox(key)
+    tf_sha, tf_urls, tf_doms, tf_spy, tf_ips = threatfox(key)
+    c2 = c2_ips()
+    for ip, fam in tf_ips.items():
+        c2.setdefault(ip, fam)
     for h in tf_sha:
         hashes[h] = None
     keep = list(hashes)[-MAX_HASHES:]
@@ -209,7 +252,7 @@ def main():
     else:
         print("Peraturan YARA tidak dibina dalam larian ini — pakej tanpa YARA")
     manifest = {"Created": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "Version": "feed-" + now.strftime("%Y%m%d.%H%M"),
-                "Hashes": len(keep), "Urls": len(urls) + len(tf_urls) + len(tf_doms), "Yara": yara_n}
+                "Hashes": len(keep), "Urls": len(urls) + len(tf_urls) + len(tf_doms), "Yara": yara_n, "Ips": len(c2)}
     os.makedirs(OUT, exist_ok=True)
     zpath = os.path.join(OUT, "deduxion-db.zip")
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -219,6 +262,9 @@ def main():
             z.writestr("urls/" + TF_FILE, "\n".join([f"# ThreatFox (abuse.ch) {stamp}"] + sorted(set(tf_urls)) + tf_doms) + "\n")
         if tf_spy:
             z.writestr("intip/c2.txt", "\n".join(tf_spy) + "\n")
+        if c2:
+            z.writestr("ip/c2.txt", "\n".join([f"# IP pelayan kawalan botnet: Feodo Tracker, SSLBL, ThreatFox (abuse.ch) {stamp}"]
+                                              + [f"{ip};{fam.replace(';', ',')}" for ip, fam in sorted(c2.items())]) + "\n")
         if yara_n:
             for f in ("deduxion.yar", "severity.txt", "ATTRIBUTION.md"):
                 z.write(os.path.join(ydir, f), "yara/" + f)
