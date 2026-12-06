@@ -18,13 +18,14 @@ Format (dalam zip):
                                     (yara-python 4.1.3, sama dengan enjin Deduxion) supaya aplikasi tidak perlu mengkompil.
 Pustaka standard Python + openssl; yara-python (pilihan) untuk tandatangan corak.
 """
-import base64, csv, io, json, os, re, struct, subprocess, sys, tarfile, tempfile, urllib.error, urllib.request, zipfile
+import base64, csv, io, json, os, re, struct, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request, zipfile
 from datetime import datetime, timezone
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out-besar"
 CVD_DIR = sys.argv[2] if len(sys.argv) > 2 else ""
 # Calon URL eksport penuh MalwareBazaar (format v2, kunci dalam laluan). Yang pertama berjaya digunakan.
 # Had: fail "full" hanya boleh dimuat turun ~4x saiznya sehari bagi setiap akaun (HTTP 429 jika melebihi) — aliran kerja harian sahaja.
+# Disahkan oleh pengguna dari halaman Export (6 Dis 2026): full.csv.zip
 MB_FULL = ["https://mb-api.abuse.ch/v2/files/exports/{KEY}/full.csv.zip",
            "https://mb-api.abuse.ch/v2/files/exports/{KEY}/full.zip",
            "https://mb-api.abuse.ch/v2/files/exports/{KEY}/csv/full.zip",
@@ -99,16 +100,52 @@ def fetch(url, key):
         return r.read()
 
 
+def fetch_resume(url, key, tries=6):
+    """Muat turun besar dengan sambung semula (HTTP Range) jika sambungan terputus (IncompleteRead)."""
+    real = url.replace("{KEY}", key)
+    buf = bytearray()
+    total = None
+    for attempt in range(tries):
+        headers = {"User-Agent": "Deduxion-Feed/1.0"}
+        if buf:
+            headers["Range"] = f"bytes={len(buf)}-"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(real, headers=headers), timeout=900) as r:
+                if buf and r.status != 206:
+                    buf = bytearray()  # pelayan tidak sokong Range: mula semula
+                if total is None:
+                    cl = r.headers.get("Content-Length")
+                    total = int(cl) + len(buf) if cl and cl.isdigit() else None
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    buf += chunk
+            if total is None or len(buf) >= total:
+                return bytes(buf)
+            log(f"MalwareBazaar penuh: terputus pada {len(buf):,}/{total:,} bait, sambung semula")
+        except urllib.error.HTTPError:
+            if not buf:
+                raise
+            log(f"MalwareBazaar penuh: sambung semula ditolak, mula semula (cubaan {attempt + 1})")
+            buf = bytearray()
+        except Exception as e:  # noqa: BLE001  (IncompleteRead, reset, timeout)
+            log(f"MalwareBazaar penuh: {type(e).__name__} pada {len(buf):,} bait (cubaan {attempt + 1})")
+        time.sleep(min(60, 5 * (attempt + 1)))
+    raise IOError("muat turun tidak lengkap")
+
+
 def malwarebazaar_full(key, sha, names):
     data = None
     for u in MB_FULL:
         try:
-            data = fetch(u, key)
+            data = fetch_resume(u, key)
             if data[:2] == b"PK" or data[:1] in (b"#", b'"'):
                 break
             data = None
         except urllib.error.HTTPError as e:
-            log(f"MalwareBazaar penuh: calon tidak tersedia (HTTP {e.code})")  # jangan cetak URL (ada kunci)
+            log(f"MalwareBazaar penuh: calon tidak tersedia (HTTP {e.code})"  # jangan cetak URL (ada kunci)
+                + (" — kunci abuse.ch ditolak: kemas kini rahsia ABUSE_CH_KEY" if e.code in (401, 403) else ""))
         except Exception as e:  # noqa: BLE001
             log(f"MalwareBazaar penuh: calon gagal ({type(e).__name__})")
     if not data:
