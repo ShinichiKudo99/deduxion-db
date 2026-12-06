@@ -18,7 +18,7 @@ Format (dalam zip):
                                     (yara-python 4.1.3, sama dengan enjin Deduxion) supaya aplikasi tidak perlu mengkompil.
 Pustaka standard Python + openssl; yara-python (pilihan) untuk tandatangan corak.
 """
-import base64, csv, io, json, os, re, struct, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request, zipfile
+import base64, csv, http.client, io, json, os, re, struct, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request, zipfile
 from datetime import datetime, timezone
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out-besar"
@@ -112,6 +112,7 @@ def fetch_resume(url, key, max_stalls=6, max_minutes=60):
     while stalls < max_stalls and time.time() - t0 < max_minutes * 60:
         rounds += 1
         before = len(buf)
+        broke = False
         headers = {"User-Agent": "Deduxion-Feed/1.0"}
         if buf:
             headers["Range"] = f"bytes={len(buf)}-"
@@ -124,7 +125,11 @@ def fetch_resume(url, key, max_stalls=6, max_minutes=60):
                 if cl and cl.isdigit():
                     total = int(cl) + len(buf)
                 while True:
-                    chunk = r.read(1 << 20)
+                    try:
+                        chunk = r.read(1 << 18)
+                    except http.client.IncompleteRead as e:
+                        buf += e.partial  # simpan bait yang sempat diterima
+                        raise
                     if not chunk:
                         break
                     buf += chunk
@@ -132,12 +137,14 @@ def fetch_resume(url, key, max_stalls=6, max_minutes=60):
             if not buf or e.code in (401, 403, 404, 429):
                 raise
         except Exception:  # noqa: BLE001  (IncompleteRead, reset, timeout)
-            pass
+            broke = True
         if total is not None and len(buf) >= total:
             log(f"MalwareBazaar penuh: {len(buf):,} bait dalam {rounds} sambungan, {int(time.time() - t0)} s")
             return bytes(buf)
-        if total is None and len(buf) > before and rounds == 1:
-            return bytes(buf)  # tiada Content-Length dan tiada ralat: dianggap lengkap
+        # Tiada Content-Length (chunked): lengkap hanya jika tamat tanpa ralat dan (bagi zip) penghujung arkib ada
+        if total is None and not broke and buf and (buf[:2] != b"PK" or b"PK\x05\x06" in buf[-66000:]):
+            log(f"MalwareBazaar penuh: {len(buf):,} bait dalam {rounds} sambungan, {int(time.time() - t0)} s")
+            return bytes(buf)
         stalls = 0 if len(buf) > before else stalls + 1
         if rounds % 10 == 0:
             log(f"MalwareBazaar penuh: {len(buf):,}/{total or 0:,} bait ({rounds} sambungan)")
@@ -161,7 +168,11 @@ def malwarebazaar_full(key, sha, names):
     if not data:
         return 0
     if data[:2] == b"PK":
-        z = zipfile.ZipFile(io.BytesIO(data))
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile:
+            log(f"MalwareBazaar penuh: arkib rosak/tidak lengkap ({len(data):,} bait) — dilangkau")
+            return 0
         stream = io.TextIOWrapper(z.open(z.namelist()[0]), encoding="utf-8", errors="replace")
     else:
         stream = io.StringIO(data.decode("utf-8", "replace"))
