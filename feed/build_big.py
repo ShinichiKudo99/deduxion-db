@@ -100,39 +100,49 @@ def fetch(url, key):
         return r.read()
 
 
-def fetch_resume(url, key, tries=6):
-    """Muat turun besar dengan sambung semula (HTTP Range) jika sambungan terputus (IncompleteRead)."""
+def fetch_resume(url, key, max_stalls=6, max_minutes=60):
+    """
+    Muat turun besar dengan sambung semula (HTTP Range). Pelayan abuse.ch memutuskan sambungan setiap ~30-40 saat,
+    jadi teruskan selagi ada kemajuan; berhenti selepas beberapa cubaan tanpa kemajuan atau had masa.
+    """
     real = url.replace("{KEY}", key)
     buf = bytearray()
     total = None
-    for attempt in range(tries):
+    stalls, rounds, t0 = 0, 0, time.time()
+    while stalls < max_stalls and time.time() - t0 < max_minutes * 60:
+        rounds += 1
+        before = len(buf)
         headers = {"User-Agent": "Deduxion-Feed/1.0"}
         if buf:
             headers["Range"] = f"bytes={len(buf)}-"
         try:
-            with urllib.request.urlopen(urllib.request.Request(real, headers=headers), timeout=900) as r:
+            with urllib.request.urlopen(urllib.request.Request(real, headers=headers), timeout=300) as r:
                 if buf and r.status != 206:
                     buf = bytearray()  # pelayan tidak sokong Range: mula semula
-                if total is None:
-                    cl = r.headers.get("Content-Length")
-                    total = int(cl) + len(buf) if cl and cl.isdigit() else None
+                    before = 0
+                cl = r.headers.get("Content-Length")
+                if cl and cl.isdigit():
+                    total = int(cl) + len(buf)
                 while True:
                     chunk = r.read(1 << 20)
                     if not chunk:
                         break
                     buf += chunk
-            if total is None or len(buf) >= total:
-                return bytes(buf)
-            log(f"MalwareBazaar penuh: terputus pada {len(buf):,}/{total:,} bait, sambung semula")
-        except urllib.error.HTTPError:
-            if not buf:
+        except urllib.error.HTTPError as e:
+            if not buf or e.code in (401, 403, 404, 429):
                 raise
-            log(f"MalwareBazaar penuh: sambung semula ditolak, mula semula (cubaan {attempt + 1})")
-            buf = bytearray()
-        except Exception as e:  # noqa: BLE001  (IncompleteRead, reset, timeout)
-            log(f"MalwareBazaar penuh: {type(e).__name__} pada {len(buf):,} bait (cubaan {attempt + 1})")
-        time.sleep(min(60, 5 * (attempt + 1)))
-    raise IOError("muat turun tidak lengkap")
+        except Exception:  # noqa: BLE001  (IncompleteRead, reset, timeout)
+            pass
+        if total is not None and len(buf) >= total:
+            log(f"MalwareBazaar penuh: {len(buf):,} bait dalam {rounds} sambungan, {int(time.time() - t0)} s")
+            return bytes(buf)
+        if total is None and len(buf) > before and rounds == 1:
+            return bytes(buf)  # tiada Content-Length dan tiada ralat: dianggap lengkap
+        stalls = 0 if len(buf) > before else stalls + 1
+        if rounds % 10 == 0:
+            log(f"MalwareBazaar penuh: {len(buf):,}/{total or 0:,} bait ({rounds} sambungan)")
+        time.sleep(2 if stalls == 0 else min(60, 10 * stalls))
+    raise IOError(f"muat turun tidak lengkap ({len(buf):,}/{total or 0:,} bait)")
 
 
 def malwarebazaar_full(key, sha, names):
