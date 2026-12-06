@@ -24,8 +24,14 @@ from datetime import datetime, timezone
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out-besar"
 CVD_DIR = sys.argv[2] if len(sys.argv) > 2 else ""
 # Calon URL eksport penuh MalwareBazaar (format v2, kunci dalam laluan). Yang pertama berjaya digunakan.
+# Had: fail "full" hanya boleh dimuat turun ~4x saiznya sehari bagi setiap akaun (HTTP 429 jika melebihi) — aliran kerja harian sahaja.
 MB_FULL = ["https://mb-api.abuse.ch/v2/files/exports/{KEY}/full.csv.zip",
+           "https://mb-api.abuse.ch/v2/files/exports/{KEY}/full.zip",
+           "https://mb-api.abuse.ch/v2/files/exports/{KEY}/csv/full.zip",
            "https://mb-api.abuse.ch/v2/files/exports/{KEY}/full.csv"]
+# Jika pengguna tahu URL sebenar (dari halaman Export selepas log masuk), tetapkan pemboleh ubah MB_FULL_URL dengan {KEY}
+if os.environ.get("MB_FULL_URL", "").startswith("https://") and "{KEY}" in os.environ["MB_FULL_URL"]:
+    MB_FULL.insert(0, os.environ["MB_FULL_URL"])
 HEX = re.compile(r"^[0-9a-fA-F]+$")
 # Platform ClamAV yang boleh menjangkiti Windows (nama: Platform.Kategori.Nama-ID-Rev, atau PUA.Platform...)
 PLATFORMS = {"win", "doc", "xls", "ppt", "pdf", "js", "vbs", "html", "rtf", "swf", "java", "multios", "txt", "ps1", "powershell", "msi", "ole2", "xlm", "img", "archive", "zip", "rar"}

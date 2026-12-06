@@ -23,10 +23,13 @@ ELASTIC_SKIP = re.compile(r"^(Windows|Multi)_(Hacktool|VulnDriver|PUP|Generic)_"
 # signature-base (Florian Roth / Nextron, Detection Rule License 1.1): peraturan yang belum dibawa YARA-Forge
 SIGBASE = "https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip"
 SIGBASE_MIN_SCORE = 75
+# YARAhub (abuse.ch YARAify): himpunan peraturan komuniti; hanya TLP:CLEAR/WHITE dan lesen yang dibenarkan (meta yarahub_license)
+YARAHUB = "https://yaraify.abuse.ch/yarahub/yaraify-rules.zip"
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out/yara"
 SRC = sys.argv[2] if len(sys.argv) > 2 else None  # fail .yar setempat (ujian)
 
 ALLOWED = [
+    ("CC0 1.0", re.compile(r"\bCC0\b|Public Domain Dedication", re.I)),
     ("MIT", re.compile(r"\bMIT\b|Permission is hereby granted, free of charge")),
     ("Apache 2.0", re.compile(r"Apache License", re.I)),
     ("BSD", re.compile(r"\bBSD\b|Redistribution and use in source and binary forms", re.I)),
@@ -36,7 +39,7 @@ ALLOWED = [
     # ELv2 membenarkan pengedaran dalam produk (larangan hanya untuk perkhidmatan terurus & memintas kunci lesen)
     ("Elastic License 2.0", re.compile(r"Elastic License 2\.0|Elastic License v2|\bELv2\b", re.I)),
 ]
-DENY = re.compile(r"GNU GENERAL PUBLIC|\bGPL\b|NO LICENSE SET|non-commercial|NonCommercial", re.I)
+DENY = re.compile(r"GNU GENERAL PUBLIC|\bGPL\b|NO LICENSE SET|non-commercial|NonCommercial|BY-NC|\bNC\b|NoDerivatives|BY-ND", re.I)
 NOISY = re.compile(r"_(SUSP|HKTL|HKTL|PUA|ANOMALY|GEN_Susp|Generic_Suspicious|OBFUSC|DEMO|TEST)_|_SUSP$|_HKTL$|_PUA$", re.I)
 RULE_START = re.compile(r"^(?:(?:private|global)\s+)*rule\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 
@@ -241,6 +244,48 @@ def main():
             print(f"signature-base: {n_sb} peraturan tambahan")
         except Exception as e:  # noqa: BLE001
             print(f"signature-base gagal ({type(e).__name__}) — dilangkau")
+
+    # YARAhub (pilihan): setiap peraturan membawa lesen dan TLP sendiri dalam meta
+    if not SRC:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(YARAHUB, headers={"User-Agent": "Deduxion-Feed/1.0"}), timeout=300) as r:
+                hz = zipfile.ZipFile(io.BytesIO(r.read()))
+            seen_upper = {n.split(";")[0].upper() for n in sev}
+            n_yh = 0
+            for fn in hz.namelist():
+                if not fn.endswith((".yar", ".yara")):
+                    continue
+                ftext = hz.read(fn).decode("utf-8", "replace")
+                fimports = supported_imports(re.findall(r'^import\s+"[a-z]+"', ftext, re.M))
+                for name, body in split_rules(ftext):
+                    if NOISY.search(name) or name.upper() in seen_upper:
+                        stats["bising"] += 1
+                        continue
+                    tlp = (re.search(r'yarahub_rule_sharing_tlp\s*=\s*"([^"]*)"', body) or [None, ""])[1].upper()
+                    if tlp not in ("TLP:WHITE", "TLP:CLEAR"):
+                        stats["lesen"] += 1
+                        continue
+                    lic = classify((re.search(r'yarahub_license\s*=\s*"([^"]*)"', body) or [None, ""])[1])
+                    if not lic:
+                        stats["lesen"] += 1
+                        continue
+                    try:
+                        yara.compile(source=fimports + body, error_on_warning=True)
+                    except Exception:  # noqa: BLE001
+                        stats["kompil"] += 1
+                        continue
+                    kept.append(body)
+                    sev.append(f"{name};M")  # komuniti, belum disemak kualiti: sederhana
+                    need = set(re.findall(r'^import\s+"[a-z]+"', fimports, re.M)) - set(re.findall(r'^import\s+"[a-z]+"', imports, re.M))
+                    if need:
+                        imports = imports + "\n".join(sorted(need)) + "\n"
+                    seen_upper.add(name.upper())
+                    a = attrib.setdefault("https://yaraify.abuse.ch/yarahub/ (" + lic + ")", [lic, 0])
+                    a[1] += 1
+                    n_yh += 1
+            print(f"YARAhub: {n_yh} peraturan")
+        except Exception as e:  # noqa: BLE001
+            print(f"YARAhub gagal ({type(e).__name__}) — dilangkau")
 
     if len(kept) < 100:
         print(f"RALAT: hanya {len(kept)} peraturan YARA — tidak diterbitkan", file=sys.stderr)

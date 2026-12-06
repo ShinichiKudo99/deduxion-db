@@ -58,6 +58,7 @@ jobs:
       - name: Bina dan tandatangan pakej besar
         env:
           ABUSE_CH_KEY: ${{ secrets.ABUSE_CH_KEY }}
+          MB_FULL_URL: ${{ vars.MB_FULL_URL }}
           DEDUXION_SIGNING_KEY: ${{ secrets.DEDUXION_SIGNING_KEY }}
         run: |
           py=python3
