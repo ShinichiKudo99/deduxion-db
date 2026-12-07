@@ -12,6 +12,9 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
 REPO = os.environ.get("GITHUB_REPOSITORY", "ShinichiKudo99/deduxion-db")
 PREV_URL = f"https://github.com/{REPO}/releases/download/db-latest/deduxion-db.zip"
 MB = "https://mb-api.abuse.ch/v2/files/exports/{KEY}/recent.csv"
+# Senarai hitam sijil tandatangan kod (Code Signing Certificate Blocklist, MalwareBazaar). Calon URL dicuba mengikut turutan.
+CSCB_URLS = ["https://mb-api.abuse.ch/v2/files/exports/{KEY}/cscb.csv", "https://bazaar.abuse.ch/export/csv/cscb/"]
+HEXRE = re.compile(r"^[0-9a-f]+$")
 UH = "https://urlhaus-api.abuse.ch/v2/files/exports/{KEY}/recent.csv"
 MAX_HASHES = 3_000_000
 SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -175,6 +178,45 @@ LAB_VIRUS = re.compile(r"^([0-9a-f]{64});(Deduxion\.Lab\.[A-Za-z0-9][A-Za-z0-9._
 LAB_MAX_VIRUS, LAB_MAX_SELAMAT = 50_000, 5_000
 
 
+def cert_blocklist(key, prev):
+    """Pulangkan senarai baris "cap_jari;siri;penandatangan". Gagal = guna senarai pakej sebelum ini (jika ada)."""
+    out = {}
+    for url in CSCB_URLS:
+        real = url.replace("{KEY}", key)
+        req = urllib.request.Request(real, headers={"User-Agent": "Deduxion-Feed/1.0", "Auth-Key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = r.read()
+        except Exception as e:  # noqa: BLE001  (jangan cetak URL: mungkin mengandungi kunci)
+            print(f"Senarai hitam sijil: calon gagal ({getattr(e, 'code', type(e).__name__)})")
+            continue
+        if data[:2] == b"PK":
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                data = b"".join(z.read(n) for n in z.namelist())
+        for row in csv.reader(data.decode("utf-8", "replace").splitlines()):
+            if not row or row[0].lstrip().startswith("#") or len(row) < 3:
+                continue
+            serial = re.sub(r"[^0-9a-f]", "", row[1].lower())
+            thumb = re.sub(r"[^0-9a-f]", "", row[2].lower())
+            signer = (row[4] if len(row) > 4 else "").replace(";", ",").strip()[:120]
+            if len(thumb) in (40, 64) and HEXRE.match(thumb):
+                out[thumb] = f"{thumb};{serial if len(serial) >= 8 else ''};{signer}"
+        if out:
+            break
+    if not out and prev:
+        try:
+            with zipfile.ZipFile(io.BytesIO(prev)) as z:
+                for l in z.read("certs/blocklist.txt").decode().splitlines():
+                    if l and not l.startswith("#"):
+                        out[l.split(";", 1)[0]] = l
+            print(f"Senarai hitam sijil: guna senarai sebelum ini ({len(out)})")
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        print(f"Senarai hitam sijil: {len(out)} sijil")
+    return sorted(out.values())
+
+
 def lab_url():
     """Alamat Lab daripada rahsia LAB_URL — hanya https://hos (tanpa laluan)."""
     u = os.environ.get("LAB_URL", "").strip().rstrip("/")
@@ -301,6 +343,7 @@ def main():
                 pass
         print(f"Lab Deduxion: tidak dapat dicapai — guna senarai sebelum ini ({len(got[0])} virus, {len(got[1])} selamat)")
     lab_virus, lab_safe = got
+    certs = cert_blocklist(key, prev)
     if lab_safe:
         keep = [h for h in keep if h not in lab_safe]
 
@@ -341,6 +384,9 @@ def main():
             z.writestr("signatures/lab.txt", "\n".join([f"# Lab Deduxion (disahkan) {stamp}"]
                                                        + [f"{h};{n}" for h, n in sorted(lab_virus.items())]) + "\n")
             z.writestr("selamat/lab.txt", "\n".join([f"# Lab Deduxion (selamat) {stamp}"] + sorted(lab_safe)) + "\n")
+        if certs:
+            z.writestr("certs/blocklist.txt", "\n".join([f"# Sijil tandatangan kod dicuri/disalah guna: MalwareBazaar CSCB (abuse.ch) {stamp}",
+                                                       "# cap_jari_sha1;nombor_siri;penandatangan"] + certs) + "\n")
         z.writestr("manifest.json", json.dumps(manifest))
 
     # 5) Tandatangan ECDSA P-256 / SHA-256 (DER, base64) — disahkan oleh aplikasi sebelum diimport
