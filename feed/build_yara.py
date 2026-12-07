@@ -287,6 +287,14 @@ def main():
         except Exception as e:  # noqa: BLE001
             print(f"YARAhub gagal ({type(e).__name__}) — dilangkau")
 
+    # Peraturan automatik/generik (YARA-Forge "*_Unknown_ForgeAuto_*") mengesan program sah seperti cmd.exe,
+    # powershell.exe dan Google Updater — dibuang daripada semua sumber (Deduxion 1.11.3 juga mengabaikannya).
+    generic = re.compile(r"ForgeAuto|_Unknown_", re.I)
+    pairs = [(b, sv) for b, sv in zip(kept, sev) if not generic.search(sv.split(";", 1)[0])]
+    stats["bising"] += len(kept) - len(pairs)
+    kept = [b for b, _ in pairs]
+    sev = [sv for _, sv in pairs]
+
     if len(kept) < 100:
         print(f"RALAT: hanya {len(kept)} peraturan YARA — tidak diterbitkan", file=sys.stderr)
         sys.exit(1)
