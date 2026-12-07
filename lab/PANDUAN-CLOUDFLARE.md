@@ -85,7 +85,7 @@ Hantar **alamat Worker sahaja** (bukan token) supaya Claude boleh menguji Lab da
 
 ## Kerja harian: menyemak laporan
 1. Buka `https://deduxion-lab.NAMA-ANDA.workers.dev/lab` dan masukkan ADMIN_TOKEN.
-2. Tab **Sudah disemak automatik**: setiap fail menunjukkan cadangan automatik, keputusan MalwareBazaar dan YARA,
+2. Tab **Sudah disemak automatik**: setiap fail menunjukkan cadangan automatik (termasuk **Skor AI** untuk fail .exe/.dll), keputusan MalwareBazaar dan YARA,
    bilangan pengguna yang melapor, dan pautan ke VirusTotal.
 3. Pilih:
    - **Sahkan VIRUS** (beri nama, contoh `Trojan.Agent`) → semua komputer Deduxion mengesannya sebagai `Deduxion.Lab.Trojan.Agent`

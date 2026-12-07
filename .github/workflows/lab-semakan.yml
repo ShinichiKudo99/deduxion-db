@@ -1,6 +1,6 @@
 name: Lab Deduxion - semakan automatik
 
-# Menyemak laporan pengguna (MalwareBazaar + YARA) dan menghantar keputusan ke Lab.
+# Menyemak laporan pengguna (MalwareBazaar + YARA + skor AI EMBER2024) dan menghantar keputusan ke Lab.
 # Tiada kebenaran GitHub langsung (permissions: {}): kerja ini tidak boleh mengubah repo atau Release.
 # Sampel dibuka dalam memori sahaja dan tidak pernah dijalankan. Log hanya mencetak bilangan, bukan hash atau nama fail.
 on:
@@ -39,11 +39,25 @@ jobs:
           /tmp/yv/bin/python setup.py -q build --enable-dotnet
           /tmp/yv/bin/python setup.py -q install
 
+      # Skor AI: model terbuka EMBER2024 (Apache-2.0). Pakej Python dikunci dengan hash; model disahkan dengan SHA-256.
+      - name: Pasang AI (EMBER2024)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          [ -x /tmp/yv/bin/python ] || python3 -m venv /tmp/yv
+          /tmp/yv/bin/pip install --quiet --require-hashes --only-binary :all: -r lab/ai/requirements-ai.txt
+          /tmp/yv/bin/python -I lab/ai/patch_oscrypto.py
+          mkdir -p /tmp/ember
+          curl -fsSL --retry 3 -o /tmp/ember/EMBER2024_PE.model \
+            https://huggingface.co/joyce8/EMBER2024-benchmark-models/resolve/main/EMBER2024_PE.model
+          echo "4252027863492ac138785c8c18576f43dad77d00faddc14e8c0072e8db419f99  /tmp/ember/EMBER2024_PE.model" | sha256sum -c -
+
       - name: Semak laporan
         env:
           LAB_URL: ${{ secrets.LAB_URL }}
           LAB_TRIAGE_TOKEN: ${{ secrets.LAB_TRIAGE_TOKEN }}
           ABUSE_CH_KEY: ${{ secrets.ABUSE_CH_KEY }}
+          EMBER_MODEL: /tmp/ember/EMBER2024_PE.model
         run: |
           py=/tmp/yv/bin/python; [ -x "$py" ] || py=python3
           "$py" -I lab/triage.py

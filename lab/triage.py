@@ -4,7 +4,8 @@
 Untuk setiap fail yang dilaporkan:
   1. Semak hash dengan MalwareBazaar (abuse.ch).
   2. Semak sama ada hash sudah ada dalam pangkalan data Deduxion (db-latest).
-  3. Jika ada sampel: buka zip berkata laluan DALAM MEMORI sahaja, sahkan SHA-256, imbas dengan YARA.
+  3. Jika ada sampel: buka zip berkata laluan DALAM MEMORI sahaja, sahkan SHA-256, imbas dengan YARA,
+     dan kira skor AI (model EMBER2024, fail program Windows sahaja — lihat lab/ai/).
      Sampel TIDAK PERNAH ditulis ke cakera dan TIDAK PERNAH dijalankan.
   4. Hantar keputusan ke Lab. Tiada apa-apa disahkan secara automatik — pemilik membuat keputusan di /lab.
 
@@ -122,11 +123,18 @@ def open_sample(blob, sha):
 
 def suggest(f, res):
     mb = res.get("malwarebazaar") or {}
+    ai = res.get("ai")
     if mb.get("dikenali"):
         return f"VIRUS — dikenali oleh MalwareBazaar ({mb.get('signature') or 'tanpa nama'})"
+    if res.get("yara") and ai is not None and ai >= 80:
+        return "Kemungkinan besar virus — padanan YARA dan skor AI tinggi. Semak VirusTotal sebelum sahkan."
     if res.get("yara"):
         return "Mungkin virus — ada padanan YARA. Semak VirusTotal sebelum sahkan."
+    if ai is not None and ai >= 90:
+        return f"Mungkin virus — skor AI {ai}%. AI boleh tersilap: semak VirusTotal sebelum sahkan."
     if f.get("bil_salah", 0) > f.get("bil_virus", 0):
+        if ai is not None and ai <= 10:
+            return f"Mungkin SALAH KESAN — skor AI hanya {ai}%. Semak VirusTotal dan penerbit fail."
         if res.get("dalamDeduxion"):
             return "Mungkin SALAH KESAN — hash ada dalam senarai Deduxion tetapi pengguna kata selamat. Semak VirusTotal."
         return "Mungkin salah kesan (heuristik) — semak VirusTotal dan penerbit fail."
@@ -146,6 +154,15 @@ def main():
     if not pending:
         return
     hashes, rules, ynote = load_db()
+    scorer, ainote = None, None
+    if any(f.get("ada_sampel") for f in pending):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai"))
+        try:
+            import ai_score  # noqa: PLC0415
+            scorer, ainote = ai_score.load()
+        except Exception as e:  # noqa: BLE001
+            ainote = "AI tidak dapat dimuat: " + type(e).__name__
+        log(f"Skor AI: {'ya' if scorer else ainote}")
     done = 0
     for f in pending:
         sha = str(f.get("sha256", "")).lower()
@@ -172,8 +189,23 @@ def main():
                         res["yara"], res["yaraNota"] = [], "imbasan gagal: " + type(e).__name__
                 else:
                     res["yara"], res["yaraNota"] = [], ynote
+                if scorer is not None:
+                    try:
+                        s = scorer.score(data)
+                        if s is None:
+                            res["aiNota"] = "bukan fail program Windows"
+                        else:
+                            res["ai"] = int(round(s * 100))
+                    except Exception as e:  # noqa: BLE001
+                        res["aiNota"] = "skor AI gagal: " + type(e).__name__
+                else:
+                    res["aiNota"] = ainote
                 del data
         res["cadangan"] = suggest(f, res)
+        if res.get("ai") is not None:
+            res["cadangan"] += f" · Skor AI (EMBER2024): {res['ai']}% bahaya"
+        elif f.get("ada_sampel") and res.get("aiNota"):
+            res["cadangan"] += f" · Skor AI: {res['aiNota']}"
         try:
             lab.post("/v1/triage/keputusan", {"sha256": sha, "hasil": res, "sampelRosak": rosak})
             done += 1
