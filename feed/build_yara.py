@@ -289,7 +289,9 @@ def main():
 
     # Peraturan automatik/generik (YARA-Forge "*_Unknown_ForgeAuto_*") mengesan program sah seperti cmd.exe,
     # powershell.exe dan Google Updater — dibuang daripada semua sumber (Deduxion 1.11.3 juga mengabaikannya).
-    generic = re.compile(r"ForgeAuto|_Unknown_", re.I)
+    # + peraturan ujian (test_rule_*) dan pengesan bahasa semata-mata (golang_bin_* = semua program Go, termasuk aplikasi Microsoft Store)
+    generic = re.compile(r"ForgeAuto|_Unknown_|^test[_\-]|^rule_?test_|golang_bin|^(is_)?golang$|"
+                         r"^(detect_)?(go|golang|rust|nim|pyinstaller|autoit|dotnet|nsis|upx)_(bin|binary|compiled|packed|lang)", re.I)
     pairs = [(b, sv) for b, sv in zip(kept, sev) if not generic.search(sv.split(";", 1)[0])]
     stats["bising"] += len(kept) - len(pairs)
     kept = [b for b, _ in pairs]
