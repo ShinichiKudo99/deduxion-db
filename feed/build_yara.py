@@ -299,6 +299,12 @@ def main():
     stats["bising"] += len(kept) - len(pairs)
     kept = [b for b, _ in pairs]
     sev = [sv for _, sv in pairs]
+    # Peraturan "keupayaan"/alat (SUSP, HKTL, PUA, Detect, pe_*, TLS callback, PowerShell usage, ZIP smuggling…) sentiasa sederhana:
+    # ia mengesan teknik yang juga digunakan program sah (pemacu pencetak Canon, Riot Client, kit ujian). Sama dengan YaraEngine.IsLowConfidence.
+    low = re.compile(r"^(SUSP|HKTL|PUA|Sus_|Suspicious|Detect|pe_|meth_|anti_|AntiVM|TH_AntiVM|capa_|data_|Web_Generic|Win32_Library|WIN_Sample|"
+                     r"mht_|dependson|RANSOMWARE$|Disable_Defender|INDICATOR_|Generic)|_SUSP|_HKTL|_PUA|Indicators|Smuggling|_Usage|_Artifacts|"
+                     r"EncryptedVariants|_no_import|tls_callback", re.I)
+    sev = [f"{sv.split(';', 1)[0]};M" if low.search(sv.split(";", 1)[0]) else sv for sv in sev]
 
     if len(kept) < 100:
         print(f"RALAT: hanya {len(kept)} peraturan YARA — tidak diterbitkan", file=sys.stderr)
