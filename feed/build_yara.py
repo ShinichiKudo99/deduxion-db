@@ -292,7 +292,10 @@ def main():
     # + peraturan ujian (test_rule_*) dan pengesan bahasa semata-mata (golang_bin_* = semua program Go, termasuk aplikasi Microsoft Store)
     generic = re.compile(r"ForgeAuto|_Unknown_|^test[_\-]|^rule_?test_|golang_bin|^(is_)?golang$|"
                          r"^(detect_)?(go|golang|rust|nim|pyinstaller|autoit|dotnet|nsis|upx)_(bin|binary|compiled|packed|lang)", re.I)
-    pairs = [(b, sv) for b, sv in zip(kept, sev) if not generic.search(sv.split(";", 1)[0])]
+    # Salah kesan yang disahkan pada program sah (laporan pengguna Deduxion)
+    known_fp = {"win_clipboard_clipper_thengavar", "tigerrat_pe_yaraify"}
+    pairs = [(b, sv) for b, sv in zip(kept, sev)
+             if not generic.search(sv.split(";", 1)[0]) and sv.split(";", 1)[0].lower() not in known_fp]
     stats["bising"] += len(kept) - len(pairs)
     kept = [b for b, _ in pairs]
     sev = [sv for _, sv in pairs]
